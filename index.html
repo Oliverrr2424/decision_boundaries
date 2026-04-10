@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>1-NN & 3-NN Decision Boundaries</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #f3f4f6;
+            touch-action: none;
+        }
+        canvas {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            border-radius: 0.5rem;
+            background-color: white;
+            cursor: default;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-6 text-gray-800">
+
+    <div class="max-w-3xl w-full bg-white p-8 rounded-2xl shadow-lg">
+        <h1 class="text-2xl font-bold text-gray-900 mb-2 text-center">1-NN & 3-NN Decision Boundaries</h1>
+        <p class="text-gray-600 mb-4 text-center text-sm">
+            <strong>Drag</strong> the two triangles and two squares in the first quadrant (0-7).<br/>
+            Points will <strong>snap</strong> to integer coordinates. Background renders the decision regions in real-time.
+        </p>
+
+        <div class="mb-6 flex justify-center items-center space-x-4 text-sm">
+            <label for="algoSelect" class="font-medium text-gray-700">Algorithm:</label>
+            <select id="algoSelect" class="border border-gray-300 rounded-md px-3 py-1.5 bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer">
+                <option value="manhattan-1nn">Manhattan Distance (1-NN)</option>
+                <option value="euclidean-1nn">Euclidean Distance (1-NN)</option>
+                <option value="euclidean-3nn">Euclidean Distance (3-NN)</option>
+            </select>
+        </div>
+
+        <div class="flex justify-center relative">
+            <canvas id="knnCanvas" width="500" height="500"></canvas>
+
+            <div class="absolute top-4 right-4 bg-white/80 p-3 rounded-lg shadow border border-gray-200 text-sm backdrop-blur-sm pointer-events-none">
+                <div class="flex items-center mb-2">
+                    <div class="w-4 h-4 bg-[#fed7d7] border border-[#e53e3e] flex justify-center items-center mr-2">
+                        <div class="w-0 h-0 border-l-[5px] border-r-[5px] border-b-[8.6px] border-l-transparent border-r-transparent border-b-[#e53e3e]"></div>
+                    </div>
+                    <span>Class A (Triangle)</span>
+                </div>
+                <div class="flex items-center">
+                    <div class="w-4 h-4 bg-[#bee3f8] border border-[#3182ce] flex justify-center items-center mr-2">
+                        <div class="w-2.5 h-2.5 bg-[#3182ce]"></div>
+                    </div>
+                    <span>Class B (Square)</span>
+                </div>
+                <div class="mt-2 pt-2 border-t border-gray-300 text-xs text-gray-500">
+                    Metric: <span id="distMetricText" class="font-mono">|Δx| + |Δy|</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('knnCanvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+        const width = canvas.width;
+        const height = canvas.height;
+
+        const maxX = 7;
+        const maxY = 7;
+        const padding = { top: 40, right: 40, bottom: 40, left: 40 };
+        const plotWidth = width - padding.left - padding.right;
+        const plotHeight = height - padding.top - padding.bottom;
+
+        const points = [
+            { id: 1, x: 2, y: 2, type: 0 },
+            { id: 2, x: 5, y: 5, type: 0 },
+            { id: 3, x: 5, y: 2, type: 1 },
+            { id: 4, x: 2, y: 5, type: 1 }
+        ];
+
+        const colors = {
+            0: {
+                bg: [254, 215, 215, 255],
+                pt: '#e53e3e',
+                border: '#9b2c2c'
+            },
+            1: {
+                bg: [190, 227, 248, 255],
+                pt: '#3182ce',
+                border: '#2a4365'
+            }
+        };
+
+        let draggedPoint = null;
+        let isRenderPending = false;
+        let algorithm = 'manhattan-1nn';
+        let needsRecalculation = true;
+        let cachedImageData = null;
+        let hoveredPoint = null;
+
+        document.getElementById('algoSelect').addEventListener('change', (e) => {
+            algorithm = e.target.value;
+            needsRecalculation = true;
+            requestRender();
+
+            const distText = document.getElementById('distMetricText');
+            if (algorithm === 'manhattan-1nn') {
+                distText.innerText = '|Δx| + |Δy|';
+            } else {
+                distText.innerText = '√((Δx)² + (Δy)²)';
+            }
+        });
+
+        function gridToCanvas(gx, gy) {
+            return {
+                x: padding.left + (gx / maxX) * plotWidth,
+                y: height - padding.bottom - (gy / maxY) * plotHeight
+            };
+        }
+
+        function canvasToGrid(cx, cy) {
+            return {
+                x: ((cx - padding.left) / plotWidth) * maxX,
+                y: ((height - padding.bottom - cy) / plotHeight) * maxY
+            };
+        }
+
+        function getWinnerClass(gx, gy) {
+            const dists = points.map((p) => {
+                let d = 0;
+                if (algorithm === 'manhattan-1nn') {
+                    d = Math.abs(gx - p.x) + Math.abs(gy - p.y);
+                } else {
+                    d = Math.pow(gx - p.x, 2) + Math.pow(gy - p.y, 2);
+                }
+                return { type: p.type, dist: d };
+            });
+
+            if (algorithm.endsWith('1nn')) {
+                let minItem = dists[0];
+                for (let i = 1; i < dists.length; i++) {
+                    if (dists[i].dist < minItem.dist) minItem = dists[i];
+                }
+                return minItem.type;
+            } else if (algorithm === 'euclidean-3nn') {
+                dists.sort((a, b) => a.dist - b.dist);
+                let count0 = 0;
+                let count1 = 0;
+                for (let i = 0; i < 3; i++) {
+                    if (dists[i].type === 0) count0++;
+                    else count1++;
+                }
+                return count0 > count1 ? 0 : 1;
+            }
+        }
+
+        function render() {
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, width, height);
+
+            if (needsRecalculation || !cachedImageData) {
+                const imgData = ctx.createImageData(plotWidth, plotHeight);
+                const data = imgData.data;
+                const scaleX = plotWidth / maxX;
+                const scaleY = plotHeight / maxY;
+
+                for (let iy = 0; iy < plotHeight; iy++) {
+                    const gy = maxY - (iy / scaleY);
+                    for (let ix = 0; ix < plotWidth; ix++) {
+                        const gx = ix / scaleX;
+                        const bestType = getWinnerClass(gx, gy);
+                        const idx = (iy * plotWidth + ix) * 4;
+                        const bgColor = colors[bestType].bg;
+                        data[idx] = bgColor[0];
+                        data[idx + 1] = bgColor[1];
+                        data[idx + 2] = bgColor[2];
+                        data[idx + 3] = bgColor[3];
+                    }
+                }
+                cachedImageData = imgData;
+                needsRecalculation = false;
+            }
+
+            ctx.putImageData(cachedImageData, padding.left, padding.top);
+            drawAxes();
+
+            for (const p of points) {
+                drawShape(p);
+            }
+
+            if (hoveredPoint && !draggedPoint) {
+                drawTooltip(hoveredPoint);
+            }
+
+            isRenderPending = false;
+        }
+
+        function requestRender() {
+            if (!isRenderPending) {
+                isRenderPending = true;
+                requestAnimationFrame(render);
+            }
+        }
+
+        function drawAxes() {
+            ctx.save();
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.font = '12px ui-sans-serif, system-ui, sans-serif';
+            ctx.fillStyle = '#4b5563';
+
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.1)';
+            ctx.lineWidth = 1;
+
+            for (let i = 0; i <= maxX; i++) {
+                const pos = gridToCanvas(i, 0);
+                if (i > 0) {
+                    ctx.beginPath();
+                    ctx.moveTo(pos.x, padding.top);
+                    ctx.lineTo(pos.x, height - padding.bottom);
+                    ctx.stroke();
+                }
+                ctx.fillText(i, pos.x, height - padding.bottom + 18);
+            }
+
+            for (let i = 0; i <= maxY; i++) {
+                const pos = gridToCanvas(0, i);
+                if (i > 0) {
+                    ctx.beginPath();
+                    ctx.moveTo(padding.left, pos.y);
+                    ctx.lineTo(width - padding.right, pos.y);
+                    ctx.stroke();
+                }
+                ctx.fillText(i, padding.left - 18, pos.y);
+            }
+
+            ctx.strokeStyle = '#374151';
+            ctx.lineWidth = 2;
+
+            ctx.beginPath();
+            ctx.moveTo(padding.left, padding.top);
+            ctx.lineTo(padding.left, height - padding.bottom);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(padding.left, height - padding.bottom);
+            ctx.lineTo(width - padding.right, height - padding.bottom);
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        function drawShape(point) {
+            const size = 12;
+            const pos = gridToCanvas(point.x, point.y);
+
+            ctx.save();
+            ctx.translate(pos.x, pos.y);
+
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetY = 2;
+
+            ctx.fillStyle = colors[point.type].pt;
+            ctx.strokeStyle = colors[point.type].border;
+            ctx.lineWidth = 2;
+
+            ctx.beginPath();
+            if (point.type === 0) {
+                const h = (size * Math.sqrt(3)) / 2;
+                ctx.moveTo(0, -h);
+                ctx.lineTo(size, h);
+                ctx.lineTo(-size, h);
+            } else {
+                ctx.rect(-size, -size, size * 2, size * 2);
+            }
+
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.shadowColor = 'transparent';
+            ctx.stroke();
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+            ctx.beginPath();
+            ctx.arc(0, point.type === 0 ? 2 : 0, 2, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        function drawTooltip(point) {
+            const cPos = gridToCanvas(point.x, point.y);
+            ctx.save();
+            ctx.font = '12px ui-sans-serif, system-ui, sans-serif';
+            const text = `(${point.x}, ${point.y})`;
+            const textWidth = ctx.measureText(text).width;
+
+            const paddingX = 8;
+            const paddingY = 6;
+            const boxWidth = textWidth + paddingX * 2;
+            const boxHeight = 24;
+
+            const tooltipX = cPos.x - boxWidth / 2;
+            const tooltipY = cPos.y - 20 - boxHeight;
+
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
+            ctx.shadowBlur = 6;
+            ctx.shadowOffsetY = 3;
+
+            ctx.fillStyle = '#1f2937';
+            ctx.beginPath();
+            ctx.roundRect(tooltipX, tooltipY, boxWidth, boxHeight, 6);
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.moveTo(cPos.x - 5, tooltipY + boxHeight);
+            ctx.lineTo(cPos.x + 5, tooltipY + boxHeight);
+            ctx.lineTo(cPos.x, tooltipY + boxHeight + 5);
+            ctx.fill();
+
+            ctx.shadowColor = 'transparent';
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, cPos.x, tooltipY + boxHeight / 2);
+
+            ctx.restore();
+        }
+
+        function getMousePos(evt) {
+            const rect = canvas.getBoundingClientRect();
+            const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+            const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+
+            return {
+                x: (clientX - rect.left) * (canvas.width / rect.width),
+                y: (clientY - rect.top) * (canvas.height / rect.height)
+            };
+        }
+
+        function handlePointerDown(evt) {
+            evt.preventDefault();
+            const mousePos = getMousePos(evt);
+            const hitboxSize = 25;
+
+            for (let i = points.length - 1; i >= 0; i--) {
+                const p = points[i];
+                const cPos = gridToCanvas(p.x, p.y);
+                const dx = mousePos.x - cPos.x;
+                const dy = mousePos.y - cPos.y;
+
+                if (dx * dx + dy * dy <= hitboxSize * hitboxSize) {
+                    draggedPoint = p;
+                    hoveredPoint = p;
+                    canvas.style.cursor = 'grabbing';
+                    requestRender();
+                    break;
+                }
+            }
+        }
+
+        function handlePointerMove(evt) {
+            evt.preventDefault();
+            const pos = getMousePos(evt);
+
+            if (draggedPoint) {
+                const gridPos = canvasToGrid(pos.x, pos.y);
+
+                let snapX = Math.round(gridPos.x);
+                let snapY = Math.round(gridPos.y);
+
+                snapX = Math.max(0, Math.min(maxX, snapX));
+                snapY = Math.max(0, Math.min(maxY, snapY));
+
+                if (draggedPoint.x !== snapX || draggedPoint.y !== snapY) {
+                    draggedPoint.x = snapX;
+                    draggedPoint.y = snapY;
+                    needsRecalculation = true;
+                    requestRender();
+                }
+            } else {
+                let newHovered = null;
+                const hitboxSize = 25;
+                for (let i = points.length - 1; i >= 0; i--) {
+                    const p = points[i];
+                    const cPos = gridToCanvas(p.x, p.y);
+                    const dx = pos.x - cPos.x;
+                    const dy = pos.y - cPos.y;
+
+                    if (dx * dx + dy * dy <= hitboxSize * hitboxSize) {
+                        newHovered = p;
+                        break;
+                    }
+                }
+
+                if (newHovered !== hoveredPoint) {
+                    hoveredPoint = newHovered;
+                    canvas.style.cursor = hoveredPoint ? 'grab' : 'default';
+                    requestRender();
+                }
+            }
+        }
+
+        function handlePointerUp(evt) {
+            evt.preventDefault();
+            if (draggedPoint) {
+                hoveredPoint = draggedPoint;
+            }
+            draggedPoint = null;
+            canvas.style.cursor = hoveredPoint ? 'grab' : 'default';
+            requestRender();
+        }
+
+        canvas.addEventListener('mousedown', handlePointerDown);
+        window.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('mouseup', handlePointerUp);
+
+        canvas.addEventListener('touchstart', handlePointerDown, { passive: false });
+        window.addEventListener('touchmove', handlePointerMove, { passive: false });
+        window.addEventListener('touchend', handlePointerUp);
+
+        render();
+    </script>
+</body>
+</html>
